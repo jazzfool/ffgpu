@@ -145,6 +145,7 @@ impl Video {
             video_rx,
             video_frame_queue,
             video_msg_rx,
+            read_msg_tx.clone(),
             video_clock.clone(),
             audio_clock.clone(),
         )

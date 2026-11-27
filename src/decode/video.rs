@@ -1,5 +1,8 @@
 use crate::{
-    decode::{Clock, DecoderState, FrameQueue, PacketReceiver, PacketSender, PlayState},
+    SeekMode,
+    decode::{
+        Clock, DecoderState, FrameQueue, PacketReceiver, PacketSender, PlayState, read::ReadMessage,
+    },
     error::{Error, Result},
 };
 use crossbeam_channel::{Receiver, Sender};
@@ -193,6 +196,7 @@ pub(crate) struct VideoThread {
     video_rx: PacketReceiver,
     frame_queue: FrameQueue,
     messages: Receiver<Message>,
+    read_messages: Sender<ReadMessage>,
     clock: Arc<Clock>,
     master_clock: Arc<Clock>,
 }
@@ -204,6 +208,7 @@ impl VideoThread {
         video_rx: PacketReceiver,
         frame_queue: FrameQueue,
         messages: Receiver<Message>,
+        read_messages: Sender<ReadMessage>,
         clock: Arc<Clock>,
         master_clock: Arc<Clock>,
     ) -> Self {
@@ -213,6 +218,7 @@ impl VideoThread {
             video_rx,
             frame_queue,
             messages,
+            read_messages,
             clock,
             master_clock,
         }
@@ -236,6 +242,18 @@ impl VideoThread {
                     ))
                 };
                 self.decoder = Decoder::new(&mut input, ff::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE).unwrap(/* was already ok first time */);
+
+                // errm.. so we may have missed a few packets by this point already
+                // for some codecs this isn't a big deal, but for others (like vp9) basically everything breaks
+                if let Err(err) = self.read_messages.send(ReadMessage::SeekStream {
+                    ts: 0,
+                    mode: SeekMode::Fast,
+                }) {
+                    log::error!(
+                        "error while restarting stream (due to software fallback reinit): {}",
+                        err
+                    );
+                }
             }
 
             while let Ok(message) = self.messages.try_recv() {
