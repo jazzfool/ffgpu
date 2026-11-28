@@ -67,7 +67,7 @@ struct ImportedTexture {
 }
 
 impl ImportedTexture {
-    unsafe fn new_d3d12(
+    unsafe fn new(
         device: &wgpu::Device,
         pipeline_cache: &mut PipelineCache,
         d3d11_device: &D3D11::ID3D11Device,
@@ -81,50 +81,13 @@ impl ImportedTexture {
         unsafe {
             let (shared_texture, desc, handle) =
                 ImportedTexture::create_shared_texture(d3d11_device, desc)?;
-            let texture = ImportedTexture::import_handle_d3d12(device, &desc, handle)?;
-
-            let layout = get_dxgi_layout(desc.Format).ok_or(Error::UnsupportedPixelFormat)?;
-
-            let bg0 = pipeline_cache.bind_frame_textures(
-                &layout::FrameDescriptor {
-                    planes: layout::PlaneLayout::PackedYUV420([
-                        texture.create_view(&wgpu::TextureViewDescriptor {
-                            aspect: wgpu::TextureAspect::Plane0,
-                            ..Default::default()
-                        }),
-                        texture.create_view(&wgpu::TextureViewDescriptor {
-                            aspect: wgpu::TextureAspect::Plane1,
-                            ..Default::default()
-                        }),
-                    ]),
-                    depth: layout.depth,
-                },
-                color_space,
-            );
-
-            Ok(ImportedTexture {
-                shared_texture,
-                identity: layout.as_identity(),
-                bg0,
-            })
-        }
-    }
-
-    unsafe fn new_vulkan(
-        device: &wgpu::Device,
-        pipeline_cache: &mut PipelineCache,
-        d3d11_device: &D3D11::ID3D11Device,
-        desc: &D3D11::D3D11_TEXTURE2D_DESC,
-        color_space: ffn::color::Space,
-    ) -> Result<Self> {
-        if get_dxgi_yuv_format(desc.Format).is_none() {
-            return Err(Error::UnsupportedPixelFormat);
-        }
-
-        unsafe {
-            let (shared_texture, desc, handle) =
-                ImportedTexture::create_shared_texture(d3d11_device, desc)?;
-            let texture = ImportedTexture::import_handle_vulkan(device, &desc, handle)?;
+            let texture = match device.adapter_info().backend {
+                wgpu::Backend::Dx12 => ImportedTexture::import_handle_d3d12(device, &desc, handle),
+                wgpu::Backend::Vulkan => {
+                    ImportedTexture::import_handle_vulkan(device, &desc, handle)
+                }
+                _ => return Err(Error::UnsupportedBackend),
+            }?;
 
             let layout = get_dxgi_layout(desc.Format).ok_or(Error::UnsupportedPixelFormat)?;
 
@@ -345,7 +308,7 @@ impl FrameAdapter for D3D11VAFrameAdapter {
         &mut self,
         frame: NonNull<ff::AVFrame>,
         _instance: &wgpu::Instance,
-        adapter: &wgpu::Adapter,
+        _adapter: &wgpu::Adapter,
         device: &wgpu::Device,
         _queue: &wgpu::Queue,
         _encoder: &mut wgpu::CommandEncoder,
@@ -378,23 +341,13 @@ impl FrameAdapter for D3D11VAFrameAdapter {
                 imported_texture
             } else {
                 let color_space = frame.colorspace.into();
-                let imported_texture = match adapter.get_info().backend {
-                    wgpu::Backend::Vulkan => ImportedTexture::new_vulkan(
-                        device,
-                        pipeline_cache,
-                        &self.d3d11_device,
-                        &desc,
-                        color_space,
-                    )?,
-                    wgpu::Backend::Dx12 => ImportedTexture::new_d3d12(
-                        device,
-                        pipeline_cache,
-                        &self.d3d11_device,
-                        &desc,
-                        color_space,
-                    )?,
-                    _ => return Err(Error::UnsupportedBackend),
-                };
+                let imported_texture = ImportedTexture::new(
+                    device,
+                    pipeline_cache,
+                    &self.d3d11_device,
+                    &desc,
+                    color_space,
+                )?;
                 self.imported_texture.insert(imported_texture)
             };
 
