@@ -1,11 +1,13 @@
-mod software;
+pub(crate) mod software;
 
 #[cfg(target_os = "windows")]
-mod d3d11va;
+pub(crate) mod d3d11va;
 #[cfg(target_os = "linux")]
-mod vaapi;
+pub(crate) mod vaapi;
 #[cfg(target_os = "macos")]
-mod video_toolbox;
+pub(crate) mod video_toolbox;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub(crate) mod vulkan;
 
 use crate::{
     Error, VideoMetadata,
@@ -105,6 +107,10 @@ impl FrameDecoder {
                     #[cfg(target_os = "windows")]
                     ff::AVPixelFormat::AV_PIX_FMT_D3D11 => {
                         Box::new(d3d11va::D3D11VAFrameAdapter::new(decoder)?) as _
+                    }
+                    #[cfg(any(target_os = "windows", target_os = "linux"))]
+                    ff::AVPixelFormat::AV_PIX_FMT_VULKAN => {
+                        Box::new(vulkan::VulkanFrameAdapter::new(decoder)?) as _
                     }
                     format if software::SoftwareFrameAdapter::supports_format(format) => {
                         log::warn!("using CPU frame copies");

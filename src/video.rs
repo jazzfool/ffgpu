@@ -35,7 +35,8 @@ enum FrameResponse {
 
 #[cfg(target_os = "windows")]
 fn preferred_device_type() -> ff::AVHWDeviceType {
-    ff::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA
+    // ff::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA
+    ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN
 }
 
 #[cfg(target_os = "macos")]
@@ -95,7 +96,12 @@ impl Video {
     {
         let mut input = Input::open(path)?;
 
-        let video_decoder = video::Decoder::new(&mut input.format_ctx, preferred_device_type())?;
+        let video_decoder = video::Decoder::new(
+            &mut input.format_ctx,
+            preferred_device_type(),
+            adapter.clone(),
+            device.clone(),
+        )?;
         let audio_decoder = audio::Decoder::new(&mut input)?;
         let frame_decoder =
             frames::FrameDecoder::new(&device, pipeline_cache.clone(), &video_decoder.metadata)?;

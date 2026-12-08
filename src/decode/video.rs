@@ -8,6 +8,7 @@ use crate::{
 use crossbeam_channel::{Receiver, Sender};
 use ffmpeg_next::{self as ffn, sys as ff};
 use std::{
+    any::Any,
     mem::ManuallyDrop,
     pin::Pin,
     ptr::{NonNull, null_mut},
@@ -79,13 +80,18 @@ pub(crate) struct Decoder {
     pub unsupported: Arc<AtomicBool>,
     pub format_ctx: NonNull<ff::AVFormatContext>,
     pub device_type: ff::AVHWDeviceType,
+    pub adapter: wgpu::Adapter,
+    pub device: wgpu::Device,
     _decoder_data: Option<Pin<Box<DecoderData>>>,
+    _opaque: Pin<Box<dyn Any>>,
 }
 
 impl Decoder {
     pub fn new(
         input: &mut ffn::format::context::Input,
         device_type: ff::AVHWDeviceType,
+        adapter: wgpu::Adapter,
+        device: wgpu::Device,
     ) -> Result<Self> {
         let video_stream = input
             .streams()
@@ -107,18 +113,38 @@ impl Decoder {
         });
 
         let unsupported = Arc::new(AtomicBool::new(false));
+        let mut opaque: Pin<Box<dyn Any>> = Box::pin(());
         let decoder_data = if device_type != ff::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE {
             let mut hw_pixel_format = ff::AVPixelFormat::AV_PIX_FMT_NONE;
+            let mut hwctx = null_mut();
+
             for i in 0..16 {
                 let Some(config) =
                     (unsafe { ff::avcodec_get_hw_config(decoder.as_ptr(), i).as_ref() })
                 else {
                     break;
                 };
+
                 if (config.methods & ff::AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX as i32) != 0
                     && config.device_type == device_type
                 {
                     hw_pixel_format = config.pix_fmt;
+
+                    // here we have a chance to make the hw device (e.g., VkDevice) used by ffmpeg
+                    // be the same one wgpu already made.
+                    // this can save *a lot* of work later importing the frames
+                    unsafe {
+                        #[cfg(any(target_os = "windows", target_os = "linux"))]
+                        if config.device_type == ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN
+                            && adapter.get_info().backend == wgpu::Backend::Vulkan
+                        {
+                            let adapter = adapter.as_hal::<wgpu::hal::vulkan::Api>().unwrap();
+                            let device = device.as_hal::<wgpu::hal::api::Vulkan>().unwrap();
+                            (hwctx, opaque) =
+                                super::frames::vulkan::vk_hwdevice_from_wgpu(&*adapter, &*device)?;
+                        }
+                    }
+
                     break;
                 }
             }
@@ -141,10 +167,20 @@ impl Decoder {
                     (*decoder_ctx.as_mut_ptr()).get_format = Some(get_hw_format);
                 };
 
-                let mut hwctx = null_mut();
                 unsafe {
-                    ff::av_hwdevice_ctx_create(&mut hwctx, device_type, null_mut(), null_mut(), 0)
-                };
+                    if hwctx.is_null() {
+                        ff::av_hwdevice_ctx_create(
+                            &mut hwctx,
+                            device_type,
+                            null_mut(),
+                            null_mut(),
+                            0,
+                        );
+                    } else {
+                        // we already manually "created"/populated the hwctx above (for special cases)
+                        ff::av_hwdevice_ctx_init(hwctx);
+                    }
+                }
 
                 let hwctx = NonNull::new(hwctx).ok_or(Error::HardwareContext)?;
                 unsafe {
@@ -178,7 +214,10 @@ impl Decoder {
             unsupported,
             format_ctx: NonNull::new(unsafe { input.as_mut_ptr() }).unwrap(),
             device_type,
+            adapter,
+            device,
             _decoder_data: decoder_data,
+            _opaque: opaque,
         })
     }
 }
@@ -241,7 +280,13 @@ impl VideoThread {
                         self.decoder.format_ctx.as_ptr(),
                     ))
                 };
-                self.decoder = Decoder::new(&mut input, ff::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE).unwrap(/* was already ok first time */);
+                self.decoder = Decoder::new(
+                    &mut input,
+                    ff::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE,
+                    self.decoder.adapter.clone(),
+                    self.decoder.device.clone(),
+                )
+                .unwrap(); // was already ok the first time
 
                 // errm.. so we may have missed a few packets by this point already
                 // for some codecs this isn't a big deal, but for others (like vp9) basically everything breaks

@@ -23,7 +23,7 @@ fn main() {
     let window = Arc::new(window);
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::PRIMARY,
+        backends: wgpu::Backends::VULKAN,
         ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
     });
 
@@ -35,11 +35,8 @@ fn main() {
     }))
     .unwrap();
 
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features: ffgpu::required_wgpu_device_features(&adapter),
-        ..Default::default()
-    }))
-    .unwrap();
+    let (device, queue) =
+        pollster::block_on(ffgpu::request_wgpu_device(&adapter, &Default::default())).unwrap();
 
     let path = std::env::args().nth(1).expect("no path given");
     let mut context = ffgpu::Context::new(&instance, &adapter, &device, &queue).unwrap();

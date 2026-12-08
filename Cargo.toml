@@ -8,7 +8,7 @@ default = ["cpal"]
 cpal = ["dep:cpal"]
 
 [dependencies]
-ffmpeg-next = { version = "8.0" }
+ffmpeg-next = { version = "9.1" }
 thiserror = "2.0"
 wgpu = "29.0"
 winit = "0.29"
@@ -23,6 +23,7 @@ arc-swap = "1.8"
 cpal = { version = "0.17", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+ash = "0.38"
 windows = { version = "0.62", features = ["Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Security", "Win32_Graphics_Direct3D12"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
