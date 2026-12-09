@@ -2,7 +2,7 @@ use super::FrameAdapter;
 use crate::{
     Error,
     context::{layout, pipeline_cache::PipelineCache},
-    decode::hw::FrameAdapterBuilder,
+    decode::hw::{AdapterCallbacks, FrameAdapterBuilder},
     error::Result,
 };
 use ash::vk;
@@ -330,6 +330,7 @@ impl FrameAdapter for VAAPIFrameAdapter {
         _queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         pipeline_cache: &mut PipelineCache,
+        _callbacks: &AdapterCallbacks,
     ) -> Result<()> {
         unsafe {
             let frame_ref = frame.as_ref();

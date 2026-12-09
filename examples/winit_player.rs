@@ -314,7 +314,9 @@ fn main() {
                             .render(&text_atlas, &text_viewport, &mut rpass)
                             .unwrap();
                     }
-                    queue.submit(Some(encoder.finish()));
+                    context.with_submit(|| {
+                        queue.submit(Some(encoder.finish()));
+                    });
                     window.pre_present_notify();
                     frame.present();
                 }

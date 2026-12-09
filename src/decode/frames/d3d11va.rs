@@ -1,7 +1,7 @@
 use super::FrameAdapter;
 use crate::{
     context::{layout, pipeline_cache::PipelineCache},
-    decode::frames::FrameAdapterBuilder,
+    decode::frames::{AdapterCallbacks, FrameAdapterBuilder},
     error::{Error, Result},
 };
 use ffmpeg_next::{self as ffn, sys as ff};
@@ -313,6 +313,7 @@ impl FrameAdapter for D3D11VAFrameAdapter {
         _queue: &wgpu::Queue,
         _encoder: &mut wgpu::CommandEncoder,
         pipeline_cache: &mut PipelineCache,
+        _callbacks: &AdapterCallbacks,
     ) -> Result<()> {
         unsafe {
             let frame = frame.as_ref();

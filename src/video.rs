@@ -3,7 +3,8 @@ use crate::{
     decode::{
         Clock, DecoderState, Frame, FrameQueue, PlayState,
         audio::{self, AudioSink, AudioThread},
-        frames, packet_queue,
+        frames::{self, AdapterCallbacks},
+        packet_queue,
         read::{Input, ReadMessage, ReadThread},
         sink_thread, video,
     },
@@ -89,6 +90,7 @@ impl Video {
         device: wgpu::Device,
         queue: wgpu::Queue,
         pipeline_cache: Arc<Mutex<PipelineCache>>,
+        callbacks: AdapterCallbacks,
         path: &P,
     ) -> Result<(Self, AudioSink)>
     where
@@ -103,8 +105,12 @@ impl Video {
             device.clone(),
         )?;
         let audio_decoder = audio::Decoder::new(&mut input)?;
-        let frame_decoder =
-            frames::FrameDecoder::new(&device, pipeline_cache.clone(), &video_decoder.metadata)?;
+        let frame_decoder = frames::FrameDecoder::new(
+            &device,
+            pipeline_cache.clone(),
+            callbacks,
+            &video_decoder.metadata,
+        )?;
 
         let (video_tx, video_rx, video_queue) = packet_queue();
         let (audio_tx, audio_rx, audio_queue) = packet_queue();

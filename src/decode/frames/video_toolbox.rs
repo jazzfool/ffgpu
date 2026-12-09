@@ -1,6 +1,6 @@
 use crate::{
     context::{layout, pipeline_cache::PipelineCache},
-    decode::hw::{FrameAdapter, FrameAdapterBuilder},
+    decode::hw::{AdapterCallbacks, FrameAdapter, FrameAdapterBuilder},
     error::{Error, Result},
 };
 use ffmpeg_next::sys as ff;
@@ -238,6 +238,7 @@ impl FrameAdapter for VideoToolboxFrameAdapter {
         queue: &wgpu::Queue,
         _encoder: &mut wgpu::CommandEncoder,
         pipeline_cache: &mut PipelineCache,
+        _callbacks: &AdapterCallbacks,
     ) -> Result<()> {
         unsafe {
             let frame = frame.as_mut();

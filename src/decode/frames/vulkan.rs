@@ -2,6 +2,7 @@ use super::{FrameAdapter, FrameAdapterBuilder};
 use crate::{
     Error, Result,
     context::{layout, pipeline_cache::PipelineCache},
+    decode::frames::AdapterCallbacks,
 };
 use ash::vk::{self, Handle};
 use ffmpeg_next::{self as ffn, sys as ff};
@@ -190,6 +191,7 @@ impl ImportedVulkanTexture {
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
+        callbacks: &AdapterCallbacks,
         hw_frames_ctx: &mut ff::AVHWFramesContext,
         vk_frames_ctx: &ff::AVVulkanFramesContext,
         vk_frame: &mut ff::AVVkFrame,
@@ -199,8 +201,15 @@ impl ImportedVulkanTexture {
                 return Err(Error::InvalidFrame);
             }
 
-            if let Some(lock) = vk_frames_ctx.lock_frame {
-                lock(hw_frames_ctx as *mut _, vk_frame as *mut _);
+            if let Some(lock) = vk_frames_ctx.lock_frame
+                && let Some(unlock) = vk_frames_ctx.unlock_frame
+            {
+                let hw_frames_ctx = hw_frames_ctx as *mut _;
+                let vk_frame = vk_frame as *mut _;
+                lock(hw_frames_ctx, vk_frame);
+                callbacks.on_post_submit(move || {
+                    unlock(hw_frames_ctx, vk_frame);
+                });
             }
 
             let src_texture = device
@@ -237,9 +246,9 @@ impl ImportedVulkanTexture {
                 },
             );
 
-            if let Some(unlock) = vk_frames_ctx.unlock_frame {
-                unlock(hw_frames_ctx as *mut _, vk_frame as *mut _);
-            }
+            // if let Some(unlock) = vk_frames_ctx.unlock_frame {
+            // unlock(hw_frames_ctx as *mut _, vk_frame as *mut _);
+            // }
 
             encoder.copy_texture_to_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -286,6 +295,7 @@ impl FrameAdapter for VulkanFrameAdapter {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         pipeline_cache: &mut PipelineCache,
+        callbacks: &AdapterCallbacks,
     ) -> Result<()> {
         unsafe {
             let frame = frame.as_ref();
@@ -321,7 +331,14 @@ impl FrameAdapter for VulkanFrameAdapter {
             let texture = self
                 .texture
                 .get_or_insert_with(|| ImportedVulkanTexture::new(device, pipeline_cache, frame));
-            texture.import_vk_frame(device, encoder, hw_frames_ctx, vk_frames_ctx, vk_frame)?;
+            texture.import_vk_frame(
+                device,
+                encoder,
+                callbacks,
+                hw_frames_ctx,
+                vk_frames_ctx,
+                vk_frame,
+            )?;
         }
 
         Ok(())

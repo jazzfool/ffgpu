@@ -14,11 +14,32 @@ use crate::{
     context::{layout, pipeline_cache::PipelineCache},
     error::Result,
 };
+use crossbeam_channel::Sender;
 use ffmpeg_next::{self as ffn, sys as ff};
 use std::{
     ptr::NonNull,
     sync::{Arc, Mutex},
 };
+
+#[derive(Debug, Clone)]
+pub(crate) struct AdapterCallbacks {
+    pub pre_submit: Sender<Box<dyn FnOnce()>>,
+    pub post_submit: Sender<Box<dyn FnOnce()>>,
+}
+
+impl AdapterCallbacks {
+    pub fn on_pre_submit(&self, f: impl FnOnce() + 'static) {
+        self.pre_submit
+            .send(Box::new(f))
+            .expect("pre_submit callback");
+    }
+
+    pub fn on_post_submit(&self, f: impl FnOnce() + 'static) {
+        self.post_submit
+            .send(Box::new(f))
+            .expect("post_submit callback");
+    }
+}
 
 // needs to be separate from FrameAdapater to be dyn compatible
 pub(crate) trait FrameAdapterBuilder: FrameAdapter + Sized {
@@ -36,6 +57,7 @@ pub(crate) trait FrameAdapter {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         pipeline_cache: &mut PipelineCache,
+        callbacks: &AdapterCallbacks,
     ) -> Result<()>;
     fn layout_identity(&self) -> Option<layout::FrameDescriptor<()>>;
     fn bind_group(&self) -> Option<&wgpu::BindGroup>;
@@ -45,6 +67,7 @@ pub(crate) trait FrameAdapter {
 pub(crate) struct FrameDecoder {
     pub(crate) adapter: Option<Box<dyn FrameAdapter>>,
     pipeline_cache: Arc<Mutex<PipelineCache>>,
+    callbacks: AdapterCallbacks,
     last_pixel_format: ff::AVPixelFormat,
     texture: wgpu::Texture,
     texture_view: wgpu::TextureView,
@@ -54,6 +77,7 @@ impl FrameDecoder {
     pub fn new(
         device: &wgpu::Device,
         pipeline_cache: Arc<Mutex<PipelineCache>>,
+        callbacks: AdapterCallbacks,
         metadata: &VideoMetadata,
     ) -> Result<Self> {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -75,6 +99,7 @@ impl FrameDecoder {
         Ok(FrameDecoder {
             adapter: None,
             pipeline_cache,
+            callbacks,
             last_pixel_format: ff::AVPixelFormat::AV_PIX_FMT_NONE,
             texture,
             texture_view,
@@ -133,6 +158,7 @@ impl FrameDecoder {
                 queue,
                 encoder,
                 &mut *pipeline_cache,
+                &self.callbacks,
             );
             if let Err(Error::UnsupportedBackend) = res {
                 // don't worry... we can recover from this...
