@@ -23,7 +23,6 @@ fn main() {
     let window = Arc::new(window);
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::DX12,
         backend_options: wgpu::BackendOptions {
             dx12: wgpu::Dx12BackendOptions {
                 shader_compiler: wgpu::Dx12Compiler::Fxc,
@@ -173,12 +172,26 @@ fn main() {
     );
     text_buffer_2.shape_until_scroll(&mut font_system, false);
 
-    let mut wait_until = Instant::now();
+    let wait_until = Arc::new(arc_swap::ArcSwapOption::empty());
     let mut next_text_update = Instant::now();
+
+    {
+        let proxy = event_loop.create_proxy();
+        let wait_until = Arc::clone(&wait_until);
+        std::thread::spawn(move || {
+            loop {
+                if let Some(wait_until) = wait_until.swap(None) {
+                    spin_sleep::sleep_until(*wait_until);
+                    proxy.send_event(()).unwrap();
+                }
+            }
+        });
+    }
 
     let window = &window;
     event_loop
         .run(move |event, target| match event {
+            Event::UserEvent(_) => window.request_redraw(),
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::CloseRequested => target.exit(),
                 WindowEvent::Resized(new_size) => {
@@ -188,14 +201,6 @@ fn main() {
                     window.request_redraw();
                 }
                 WindowEvent::RedrawRequested => {
-                    window.request_redraw();
-
-                    let now = Instant::now();
-                    if now < wait_until {
-                        std::thread::sleep(wait_until - now);
-                        return;
-                    }
-
                     let frame = match surface.get_current_texture() {
                         wgpu::CurrentSurfaceTexture::Success(texture) => texture,
                         x => {
@@ -211,8 +216,9 @@ fn main() {
 
                     let mut encoder = device.create_command_encoder(&Default::default());
 
+                    let now = Instant::now();
                     let wait = video.update(&mut encoder).expect("Video::update");
-                    wait_until = now + wait;
+                    wait_until.store(Some(Arc::new(now + wait)));
                     let stats = video.statistics();
 
                     text_buffer_1.set_size(
@@ -232,11 +238,12 @@ fn main() {
                         text_buffer_1.set_text(
                             &mut font_system,
                             &format!(
-                                "{}\n{}x{}@{:.02}fps\n{} via {}\n{}\nlooping {}\n\n{:0>2}:{:0>2}.{:0>3}\n{:.0}% volume\nframe delay: {:#?}\nvideo clk: {:.03}\naudio clk: {:.03}\na/v sync: {:+04.0}ms",
+                                "{}\n{}x{}@{:.02}fps\n{}\n{} via {}\n{}\nlooping {}\n\n{:0>2}:{:0>2}.{:0>3}\n{:.0}% volume\nframe delay: {:#?}\nvideo clk: {:.03}\naudio clk: {:.03}\na/v sync: {:+04.0}ms",
                                 &path,
                                 video.width(),
                                 video.height(),
                                 video.framerate(),
+                                adapter.get_info().backend.to_str(),
                                 video.decoder_name(),
                                 video.frame_adapter_name(),
                                 if video.paused() { "paused" } else { "playing" },

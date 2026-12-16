@@ -8,10 +8,10 @@ Supported platforms:
 
 | Hardware decoder | **Vulkan** | **DX12** | **Metal** | **OpenGL** |
 |------------------|------------|----------|-----------|------------|
-| **D3D11VA**      | Yes        | Yes      | N/A       | CPU        |
-| **VideoToolbox** | CPU        | N/A      | Yes       | CPU        |
-| **VA-API DRM**   | Yes        | N/A      | N/A       | CPU        |
-| **Vulkan**       | Yes        | WIP      | N/A       | CPU        |
+| **D3D11VA**      | Yes        | Yes      | -         | CPU        |
+| **VideoToolbox** | CPU        | -        | Yes       | CPU        |
+| **VA-API DRM**   | Yes        | -        | -         | CPU        |
+| **Vulkan**       | Yes        | CPU      | -         | CPU        |
 
 I have no plans to support zero-copy on the OpenGL backend on any platform (but PRs for this are welcome of course).
 The same goes for web and mobile platforms (Android and iOS).
