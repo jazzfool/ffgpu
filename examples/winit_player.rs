@@ -23,7 +23,15 @@ fn main() {
     let window = Arc::new(window);
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
+        backends: wgpu::Backends::DX12,
+        backend_options: wgpu::BackendOptions {
+            dx12: wgpu::Dx12BackendOptions {
+                shader_compiler: wgpu::Dx12Compiler::Fxc,
+                ..wgpu::Dx12BackendOptions::from_env_or_default()
+            },
+            ..wgpu::BackendOptions::from_env_or_default()
+        },
+        flags: wgpu::InstanceFlags::VALIDATION,
         ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
     });
 
@@ -115,7 +123,11 @@ fn main() {
 
     let video_texture = video.texture().clone();
     let video_view = video_texture.create_view(&wgpu::TextureViewDescriptor {
-        format: Some(wgpu::TextureFormat::Rgba8UnormSrgb),
+        format: adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::VIEW_FORMATS)
+            .then_some(wgpu::TextureFormat::Rgba8UnormSrgb),
         ..Default::default()
     });
 
@@ -169,6 +181,12 @@ fn main() {
         .run(move |event, target| match event {
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::CloseRequested => target.exit(),
+                WindowEvent::Resized(new_size) => {
+                    config.width = new_size.width.max(1);
+                    config.height = new_size.height.max(1);
+                    surface.configure(&device, &config);
+                    window.request_redraw();
+                }
                 WindowEvent::RedrawRequested => {
                     window.request_redraw();
 
@@ -214,12 +232,13 @@ fn main() {
                         text_buffer_1.set_text(
                             &mut font_system,
                             &format!(
-                                "{}\n{}x{}@{:.02}fps\n{}\n{}\nlooping {}\n\n{:0>2}:{:0>2}.{:0>3}\n{:.0}% volume\ndelay {:#?}\nvideo clk: {:.03}\naudio clk: {:.03}\na/v sync: {:+04.0}ms",
+                                "{}\n{}x{}@{:.02}fps\n{} via {}\n{}\nlooping {}\n\n{:0>2}:{:0>2}.{:0>3}\n{:.0}% volume\nframe delay: {:#?}\nvideo clk: {:.03}\naudio clk: {:.03}\na/v sync: {:+04.0}ms",
                                 &path,
                                 video.width(),
                                 video.height(),
                                 video.framerate(),
                                 video.decoder_name(),
+                                video.frame_adapter_name(),
                                 if video.paused() { "paused" } else { "playing" },
                                 if video.looping() { "on" } else { "off" },
                                 video.position().as_secs() / 60,
@@ -269,7 +288,7 @@ fn main() {
                                 },
                                 glyphon::TextArea {
                                     buffer: &text_buffer_2,
-                                    left: (200.0 * window.scale_factor()) as _,
+                                    left: (300.0 * window.scale_factor()) as _,
                                     top: 10.0,
                                     scale: window.scale_factor() as _,
                                     bounds: Default::default(),

@@ -1,7 +1,7 @@
 use crate::{
     Error, Result,
     context::{layout, pipeline_cache::PipelineCache},
-    decode::frames::{AdapterCallbacks, FrameAdapter, FrameAdapterBuilder},
+    decode::frames::{AdapterAux, FrameAdapter, FrameAdapterBuilder},
 };
 use ffmpeg_next::sys as ff;
 use std::ptr::NonNull;
@@ -42,7 +42,7 @@ impl FrameAdapter for SoftwareFrameAdapter {
         queue: &wgpu::Queue,
         _encoder: &mut wgpu::CommandEncoder,
         pipeline_cache: &mut PipelineCache,
-        _callbacks: &AdapterCallbacks,
+        _aux: AdapterAux,
     ) -> Result<()> {
         let frame = unsafe { frame.as_ref() };
 
@@ -197,6 +197,6 @@ impl FrameAdapter for SoftwareFrameAdapter {
     }
 
     fn name(&self) -> &'static str {
-        "Software"
+        "CPU Copy"
     }
 }

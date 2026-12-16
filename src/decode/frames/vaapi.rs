@@ -2,7 +2,7 @@ use super::FrameAdapter;
 use crate::{
     Error,
     context::{layout, pipeline_cache::PipelineCache},
-    decode::hw::{AdapterCallbacks, FrameAdapterBuilder},
+    decode::hw::{AdapterAux, FrameAdapterBuilder},
     error::Result,
 };
 use ash::vk;
@@ -330,7 +330,7 @@ impl FrameAdapter for VAAPIFrameAdapter {
         _queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         pipeline_cache: &mut PipelineCache,
-        _callbacks: &AdapterCallbacks,
+        _aux: AdapterAux,
     ) -> Result<()> {
         unsafe {
             let frame_ref = frame.as_ref();
@@ -363,6 +363,6 @@ impl FrameAdapter for VAAPIFrameAdapter {
     }
 
     fn name(&self) -> &'static str {
-        "VA-API Vulkan DMA"
+        "Vulkan DRM/DMA"
     }
 }

@@ -24,7 +24,7 @@ This library is very incomplete and the following features are missing/WIP (roug
 - Fast thumbnailing; directly downsampled to an RGB texture atlas array from the YUV texture.
 
 Full zero-copy (including GPU copies) is currently unachievable due to upstream limitations. To name a couple:
-- ffmpeg <=8.0 does not expose the ability to modify the texture usage flags on the D3D11VA decoder (in this case, `SHARED`). This has already been fixed in ffmpeg trunk but is unreleased.
+- ffmpeg does not create D3D11 textures with the SHARED_NTHANDLE and SHARED_KEYEDMUTEX flags necessary
 - wgpu does not have any way to (and does not by opportunity) request `VK_EXT_image_drm_format_modifier`. As such, dma buffers given by FFmpeg must be imported and copied to a `VkImage`. Mesa drivers also do not support `VK_EXT_image_drm_format_modifier` on certain graphics cards.
 
 ## License

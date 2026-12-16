@@ -1,6 +1,6 @@
 use crate::{
     context::{layout, pipeline_cache::PipelineCache},
-    decode::hw::{AdapterCallbacks, FrameAdapter, FrameAdapterBuilder},
+    decode::hw::{AdapterAux, FrameAdapter, FrameAdapterBuilder},
     error::{Error, Result},
 };
 use ffmpeg_next::sys as ff;
@@ -238,7 +238,7 @@ impl FrameAdapter for VideoToolboxFrameAdapter {
         queue: &wgpu::Queue,
         _encoder: &mut wgpu::CommandEncoder,
         pipeline_cache: &mut PipelineCache,
-        _callbacks: &AdapterCallbacks,
+        _aux: AdapterAux,
     ) -> Result<()> {
         unsafe {
             let frame = frame.as_mut();
@@ -293,6 +293,6 @@ impl FrameAdapter for VideoToolboxFrameAdapter {
     }
 
     fn name(&self) -> &'static str {
-        "VideoToolbox CVMetalTexture"
+        "CVMetalTexture Copy"
     }
 }

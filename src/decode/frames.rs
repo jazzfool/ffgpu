@@ -17,11 +17,13 @@ use crate::{
 use crossbeam_channel::Sender;
 use ffmpeg_next::{self as ffn, sys as ff};
 use std::{
+    any::Any,
+    pin::Pin,
     ptr::NonNull,
     sync::{Arc, Mutex},
 };
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct AdapterCallbacks {
     pub pre_submit: Sender<Box<dyn FnOnce()>>,
     pub post_submit: Sender<Box<dyn FnOnce()>>,
@@ -41,7 +43,13 @@ impl AdapterCallbacks {
     }
 }
 
-// needs to be separate from FrameAdapater to be dyn compatible
+#[derive(Clone, Copy)]
+pub(crate) struct AdapterAux<'a> {
+    pub callbacks: &'a AdapterCallbacks,
+    pub hwdevice_opaque: &'a dyn Any,
+}
+
+// needs to be separate from FrameAdapter to be dyn compatible
 pub(crate) trait FrameAdapterBuilder: FrameAdapter + Sized {
     unsafe fn new(decoder: NonNull<ff::AVCodecContext>) -> Result<Self>;
     fn supports_format(format: ff::AVPixelFormat) -> bool;
@@ -57,7 +65,7 @@ pub(crate) trait FrameAdapter {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         pipeline_cache: &mut PipelineCache,
-        callbacks: &AdapterCallbacks,
+        aux: AdapterAux,
     ) -> Result<()>;
     fn layout_identity(&self) -> Option<layout::FrameDescriptor<()>>;
     fn bind_group(&self) -> Option<&wgpu::BindGroup>;
@@ -71,14 +79,17 @@ pub(crate) struct FrameDecoder {
     last_pixel_format: ff::AVPixelFormat,
     texture: wgpu::Texture,
     texture_view: wgpu::TextureView,
+    hwdevice_opaque: Pin<Arc<dyn Any>>,
 }
 
 impl FrameDecoder {
     pub fn new(
+        adapter: &wgpu::Adapter,
         device: &wgpu::Device,
         pipeline_cache: Arc<Mutex<PipelineCache>>,
         callbacks: AdapterCallbacks,
         metadata: &VideoMetadata,
+        hwdevice_opaque: Pin<Arc<dyn Any>>,
     ) -> Result<Self> {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: None,
@@ -92,7 +103,15 @@ impl FrameDecoder {
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+            view_formats: if adapter
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::VIEW_FORMATS)
+            {
+                &[wgpu::TextureFormat::Rgba8UnormSrgb]
+            } else {
+                &[]
+            },
         });
         let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
@@ -103,6 +122,7 @@ impl FrameDecoder {
             last_pixel_format: ff::AVPixelFormat::AV_PIX_FMT_NONE,
             texture,
             texture_view,
+            hwdevice_opaque,
         })
     }
 
@@ -150,6 +170,11 @@ impl FrameDecoder {
         let mut pipeline_cache = self.pipeline_cache.lock().unwrap();
 
         unsafe {
+            let aux = AdapterAux {
+                callbacks: &self.callbacks,
+                hwdevice_opaque: &*self.hwdevice_opaque,
+            };
+
             let res = frame_adapter.import_frame(
                 NonNull::new_unchecked(frame.as_ptr() as *mut _),
                 instance,
@@ -158,7 +183,7 @@ impl FrameDecoder {
                 queue,
                 encoder,
                 &mut *pipeline_cache,
-                &self.callbacks,
+                aux,
             );
             if let Err(Error::UnsupportedBackend) = res {
                 // don't worry... we can recover from this...

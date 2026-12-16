@@ -13,11 +13,10 @@ thiserror = "2.0"
 wgpu = "29.0"
 winit = "0.29"
 pollster = "0.4"
-env_logger = "0.11"
 log = "0.4"
 crossbeam-channel = "0.5"
 atomic_float = "1.1"
-arc-swap = "1.8"
+arc-swap = "1.9"
 
 # for native audio output
 cpal = { version = "0.17", optional = true }
@@ -36,4 +35,5 @@ ash = "0.38"
 libc = "0.2"
 
 [dev-dependencies]
+env_logger = "0.11"
 glyphon = { git = "https://github.com/grovesNL/glyphon.git", rev = "28f1cb92e120ab790eca9ecc6aeb0ed8c8336fc0" }

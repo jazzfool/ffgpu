@@ -82,14 +82,14 @@ pub(crate) struct Decoder {
     pub device_type: ff::AVHWDeviceType,
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
+    pub hwdevice_opaque: Pin<Arc<dyn Any>>,
     _decoder_data: Option<Pin<Box<DecoderData>>>,
-    _opaque: Pin<Box<dyn Any>>,
 }
 
 impl Decoder {
     pub fn new(
         input: &mut ffn::format::context::Input,
-        device_type: ff::AVHWDeviceType,
+        device_type_preference: &[ff::AVHWDeviceType],
         adapter: wgpu::Adapter,
         device: wgpu::Device,
     ) -> Result<Self> {
@@ -113,48 +113,58 @@ impl Decoder {
         });
 
         let unsupported = Arc::new(AtomicBool::new(false));
-        let mut opaque: Pin<Box<dyn Any>> = Box::pin(());
-        let decoder_data = if device_type != ff::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE {
+        let mut opaque: Pin<Arc<dyn Any>> = Arc::pin(());
+        let mut device_type = ff::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE;
+        let decoder_data = if !device_type_preference.is_empty() {
             let mut hw_pixel_format = ff::AVPixelFormat::AV_PIX_FMT_NONE;
             let mut hwctx = null_mut();
 
-            for i in 0..16 {
-                let Some(config) =
-                    (unsafe { ff::avcodec_get_hw_config(decoder.as_ptr(), i).as_ref() })
-                else {
-                    break;
-                };
+            'preference: for &preference in device_type_preference {
+                for i in 0..16 {
+                    let Some(config) =
+                        (unsafe { ff::avcodec_get_hw_config(decoder.as_ptr(), i).as_ref() })
+                    else {
+                        log::error!(
+                            "{:#?} does not support codec {}",
+                            preference,
+                            video_codec.name()
+                        );
+                        break;
+                    };
 
-                if (config.methods & ff::AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX as i32) != 0
-                    && config.device_type == device_type
-                {
-                    hw_pixel_format = config.pix_fmt;
+                    if (config.methods & ff::AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX as i32) != 0
+                        && config.device_type == preference
+                    {
+                        device_type = preference;
+                        hw_pixel_format = config.pix_fmt;
 
-                    // here we have a chance to make the hw device (e.g., VkDevice) used by ffmpeg
-                    // be the same one wgpu already made.
-                    // this can save *a lot* of work later importing the frames
-                    unsafe {
-                        #[cfg(any(target_os = "windows", target_os = "linux"))]
-                        if config.device_type == ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN
-                            && adapter.get_info().backend == wgpu::Backend::Vulkan
-                        {
-                            let adapter = adapter.as_hal::<wgpu::hal::vulkan::Api>().unwrap();
-                            let device = device.as_hal::<wgpu::hal::api::Vulkan>().unwrap();
-                            (hwctx, opaque) =
-                                super::frames::vulkan::vk_hwdevice_from_wgpu(&*adapter, &*device)?;
+                        // here we have a chance to make the hw device (e.g., VkDevice) used by ffmpeg
+                        // be the same one wgpu already made.
+                        // this can save *a lot* of work later importing the frames
+                        unsafe {
+                            match (config.device_type, adapter.get_info().backend) {
+                                #[cfg(any(target_os = "windows", target_os = "linux"))]
+                                (
+                                    ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN,
+                                    wgpu::Backend::Vulkan,
+                                ) => {
+                                    let adapter =
+                                        adapter.as_hal::<wgpu::hal::api::Vulkan>().unwrap();
+                                    let device = device.as_hal::<wgpu::hal::api::Vulkan>().unwrap();
+                                    (hwctx, opaque) = super::frames::vulkan::vk_hwdevice_from_wgpu(
+                                        &*adapter, &*device,
+                                    )?;
+                                }
+                                _ => {}
+                            }
                         }
-                    }
 
-                    break;
+                        break 'preference;
+                    }
                 }
             }
 
             if hw_pixel_format == ff::AVPixelFormat::AV_PIX_FMT_NONE {
-                log::error!(
-                    "{:#?} does not support codec {}",
-                    device_type,
-                    video_codec.name()
-                );
                 log::warn!("using software decode");
                 None
             } else {
@@ -216,8 +226,8 @@ impl Decoder {
             device_type,
             adapter,
             device,
+            hwdevice_opaque: opaque,
             _decoder_data: decoder_data,
-            _opaque: opaque,
         })
     }
 }
@@ -282,7 +292,7 @@ impl VideoThread {
                 };
                 self.decoder = Decoder::new(
                     &mut input,
-                    ff::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE,
+                    &[],
                     self.decoder.adapter.clone(),
                     self.decoder.device.clone(),
                 )

@@ -35,19 +35,21 @@ enum FrameResponse {
 }
 
 #[cfg(target_os = "windows")]
-fn preferred_device_type() -> ff::AVHWDeviceType {
-    // ff::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA
-    ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN
+fn preferred_device_type() -> &'static [ff::AVHWDeviceType] {
+    &[
+        ff::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA,
+        ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN,
+    ]
 }
 
 #[cfg(target_os = "macos")]
-fn preferred_device_type() -> ff::AVHWDeviceType {
-    ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX
+fn preferred_device_type() -> &'static [ff::AVHWDeviceType] {
+    &[ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX]
 }
 
 #[cfg(target_os = "linux")]
-fn preferred_device_type() -> ff::AVHWDeviceType {
-    ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI
+fn preferred_device_type() -> &'static [ff::AVHWDeviceType] {
+    &[ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI]
 }
 
 pub struct Statistics {
@@ -55,6 +57,7 @@ pub struct Statistics {
     pub audio_clock: f64,
     pub sync_latency: f64,
     pub decoder_name: &'static str,
+    pub frame_adapter_name: &'static str,
     // TODO: add dropped frames and whatnot
 }
 
@@ -106,10 +109,12 @@ impl Video {
         )?;
         let audio_decoder = audio::Decoder::new(&mut input)?;
         let frame_decoder = frames::FrameDecoder::new(
+            &adapter,
             &device,
             pipeline_cache.clone(),
             callbacks,
             &video_decoder.metadata,
+            video_decoder.hwdevice_opaque.clone(),
         )?;
 
         let (video_tx, video_rx, video_queue) = packet_queue();
@@ -411,12 +416,14 @@ impl Video {
         let audio_clock = self.audio_clock.get().unwrap_or(0.);
         let sync_latency = video_clock - audio_clock;
         let decoder_name = self.decoder_name();
+        let frame_adapter_name = self.frame_adapter_name();
 
         Statistics {
             video_clock,
             audio_clock,
             sync_latency,
             decoder_name,
+            frame_adapter_name,
         }
     }
 
@@ -443,6 +450,25 @@ impl Video {
 
     #[inline]
     pub fn decoder_name(&self) -> &'static str {
+        unsafe {
+            self.video_decoder
+                .as_ref()
+                .hw_device_ctx
+                .as_ref()
+                .and_then(|buf| (buf.data as *mut ff::AVHWDeviceContext).as_ref())
+                .and_then(|hwctx| match hwctx.type_ {
+                    ff::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA => Some("D3D11VA"),
+                    ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI => Some("VAAPI"),
+                    ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX => Some("VideoToolbox"),
+                    ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN => Some("Vulkan"),
+                    _ => None,
+                })
+                .unwrap_or("Software")
+        }
+    }
+
+    #[inline]
+    pub fn frame_adapter_name(&self) -> &'static str {
         self.frame_decoder
             .adapter
             .as_ref()

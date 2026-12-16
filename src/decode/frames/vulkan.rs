@@ -2,7 +2,7 @@ use super::{FrameAdapter, FrameAdapterBuilder};
 use crate::{
     Error, Result,
     context::{layout, pipeline_cache::PipelineCache},
-    decode::frames::AdapterCallbacks,
+    decode::frames::{AdapterAux, AdapterCallbacks},
 };
 use ash::vk::{self, Handle};
 use ffmpeg_next::{self as ffn, sys as ff};
@@ -10,6 +10,7 @@ use std::{
     any::Any,
     pin::Pin,
     ptr::{NonNull, null_mut},
+    sync::Arc,
 };
 use wgpu::hal::vulkan as hal;
 
@@ -43,17 +44,13 @@ pub(crate) unsafe fn get_queue_families(
 pub(crate) unsafe fn vk_hwdevice_from_wgpu(
     adapter: &hal::Adapter,
     device: &hal::Device,
-) -> Result<(*mut ff::AVBufferRef, Pin<Box<dyn Any>>)> {
+) -> Result<(*mut ff::AVBufferRef, Pin<Arc<dyn Any>>)> {
     // this is mostly based on https://themaister.net/blog/2023/01/05/vulkan-video-shenanigans-ffmpeg-radv-integration-experiments/
     unsafe {
         struct Opaque {
             enabled_inst_extensions: Vec<*const i8>,
             enabled_dev_extensions: Vec<*const i8>,
         }
-        let mut opaque = Box::pin(Opaque {
-            enabled_inst_extensions: vec![],
-            enabled_dev_extensions: vec![],
-        });
 
         let hwctx = ff::av_hwdevice_ctx_alloc(ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN);
         let Some(hwctx) = NonNull::new(hwctx) else {
@@ -68,6 +65,15 @@ pub(crate) unsafe fn vk_hwdevice_from_wgpu(
 
         let inst = adapter.shared_instance();
 
+        let opaque = Arc::pin(Opaque {
+            enabled_inst_extensions: inst.extensions().iter().map(|s| s.as_ptr()).collect(),
+            enabled_dev_extensions: device
+                .enabled_device_extensions()
+                .iter()
+                .map(|s| s.as_ptr())
+                .collect(),
+        });
+
         vk.get_proc_addr = Some(::core::mem::transmute(
             inst.entry().static_fn().get_instance_proc_addr,
         ));
@@ -80,13 +86,6 @@ pub(crate) unsafe fn vk_hwdevice_from_wgpu(
             features: ::core::mem::transmute(adapter.get_physical_device_features().get_core()),
         };
 
-        opaque.enabled_inst_extensions = inst.extensions().iter().map(|s| s.as_ptr()).collect();
-        opaque.enabled_dev_extensions = device
-            .enabled_device_extensions()
-            .iter()
-            .map(|s| s.as_ptr())
-            .collect();
-
         vk.enabled_inst_extensions = opaque.enabled_inst_extensions.as_ptr();
         vk.nb_enabled_inst_extensions = opaque.enabled_inst_extensions.len() as _;
         vk.enabled_dev_extensions = opaque.enabled_dev_extensions.as_ptr();
@@ -94,24 +93,6 @@ pub(crate) unsafe fn vk_hwdevice_from_wgpu(
 
         let qf_props = get_queue_families(inst.raw_instance(), device.raw_physical_device());
 
-        // let's just assume the queue family that wgpu picks (always 0 btw)
-        // supports gfx/compute/tx (because wgpu also assumes the same)
-        vk.queue_family_index = device.queue_family_index() as _;
-        vk.queue_family_comp_index = vk.queue_family_index;
-        vk.queue_family_tx_index = qf_props
-            .iter()
-            .position(|(qfp, _)| qfp.queue_flags.contains(vk::QueueFlags::VIDEO_DECODE_KHR))
-            .map(|i| i as i32)
-            .unwrap_or(-1);
-        vk.queue_family_decode_index = vk.queue_family_index;
-        vk.queue_family_encode_index = -1;
-        vk.nb_graphics_queues = 1;
-        vk.nb_comp_queues = 1;
-        vk.nb_tx_queues = 1;
-        vk.nb_decode_queues = 1;
-        vk.nb_encode_queues = 0;
-
-        // TODO?
         vk.lock_queue = None;
         vk.unlock_queue = None;
 
@@ -137,13 +118,13 @@ fn vk_count_images(vk_frame: &ff::AVVkFrame) -> usize {
         .unwrap_or(vk_frame.img.len())
 }
 
-struct ImportedVulkanTexture {
+struct ImportedTexture {
     texture: wgpu::Texture,
     bg0: wgpu::BindGroup,
     identity: layout::FrameDescriptor<()>,
 }
 
-impl ImportedVulkanTexture {
+impl ImportedTexture {
     unsafe fn new(
         device: &wgpu::Device,
         pipeline_cache: &mut PipelineCache,
@@ -180,18 +161,18 @@ impl ImportedVulkanTexture {
 
         let bg0 = pipeline_cache.bind_frame_textures(&views, frame.colorspace.into());
 
-        ImportedVulkanTexture {
+        ImportedTexture {
             texture,
             bg0,
             identity: views.as_identity(),
         }
     }
 
-    unsafe fn import_vk_frame(
+    unsafe fn copy_vk_texture(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-        callbacks: &AdapterCallbacks,
+        aux: AdapterAux,
         hw_frames_ctx: &mut ff::AVHWFramesContext,
         vk_frames_ctx: &ff::AVVulkanFramesContext,
         vk_frame: &mut ff::AVVkFrame,
@@ -207,7 +188,7 @@ impl ImportedVulkanTexture {
                 let hw_frames_ctx = hw_frames_ctx as *mut _;
                 let vk_frame = vk_frame as *mut _;
                 lock(hw_frames_ctx, vk_frame);
-                callbacks.on_post_submit(move || {
+                aux.callbacks.on_post_submit(move || {
                     unlock(hw_frames_ctx, vk_frame);
                 });
             }
@@ -246,10 +227,6 @@ impl ImportedVulkanTexture {
                 },
             );
 
-            // if let Some(unlock) = vk_frames_ctx.unlock_frame {
-            // unlock(hw_frames_ctx as *mut _, vk_frame as *mut _);
-            // }
-
             encoder.copy_texture_to_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &src_texture,
@@ -272,11 +249,11 @@ impl ImportedVulkanTexture {
 }
 
 pub struct VulkanFrameAdapter {
-    texture: Option<ImportedVulkanTexture>,
+    texture: Option<ImportedTexture>,
 }
 
 impl FrameAdapterBuilder for VulkanFrameAdapter {
-    unsafe fn new(decoder: NonNull<ff::AVCodecContext>) -> Result<Self> {
+    unsafe fn new(_decoder: NonNull<ff::AVCodecContext>) -> Result<Self> {
         Ok(VulkanFrameAdapter { texture: None })
     }
 
@@ -289,13 +266,13 @@ impl FrameAdapter for VulkanFrameAdapter {
     unsafe fn import_frame(
         &mut self,
         frame: NonNull<ff::AVFrame>,
-        instance: &wgpu::Instance,
-        adapter: &wgpu::Adapter,
+        _instance: &wgpu::Instance,
+        _adapter: &wgpu::Adapter,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        _queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         pipeline_cache: &mut PipelineCache,
-        callbacks: &AdapterCallbacks,
+        aux: AdapterAux,
     ) -> Result<()> {
         unsafe {
             let frame = frame.as_ref();
@@ -323,18 +300,18 @@ impl FrameAdapter for VulkanFrameAdapter {
                 .ok_or(Error::InvalidFrame)?;
 
             if device.adapter_info().backend != wgpu::Backend::Vulkan {
-                // TODO(jazzfool): it's entirely possible (and within our interests) to support importing vulkan frames
-                // to non-vulkan wgpu backends (e.g., vp9 decode can only be accelerated with vulkan)
+                // it would be really nice if we could also import these frames to dx12 (e.g., because vulkan has vp9 supports and d3d11va does not)
+                // but it's extremely tedious having to do workarounds for both ffmpeg and wgpu simultaneously (believe me, i tried)
                 return Err(Error::UnsupportedBackend);
             }
 
             let texture = self
                 .texture
-                .get_or_insert_with(|| ImportedVulkanTexture::new(device, pipeline_cache, frame));
-            texture.import_vk_frame(
+                .get_or_insert_with(|| ImportedTexture::new(device, pipeline_cache, frame));
+            texture.copy_vk_texture(
                 device,
                 encoder,
-                callbacks,
+                aux,
                 hw_frames_ctx,
                 vk_frames_ctx,
                 vk_frame,
@@ -353,6 +330,6 @@ impl FrameAdapter for VulkanFrameAdapter {
     }
 
     fn name(&self) -> &'static str {
-        "Vulkan"
+        "VkTexture Copy"
     }
 }
